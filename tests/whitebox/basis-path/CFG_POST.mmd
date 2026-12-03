@@ -1,0 +1,61 @@
+%% CFG handler POST - app/api/peminjaman/route.ts (baris 73-143)
+%% Callback prisma.$transaction (baris 92-137) digabung ke graf karena dieksekusi sinkron dalam alur POST.
+%% Node = basic block / predicate. Semua return mengarah ke satu node EXIT (N24).
+%% Urutan deklarasi edge = E1..E30 pada BASIS_PATH_ANALYSIS.md.
+%% Edge exception dari N7 ke N8 adalah catch eksplisit pada req.json().
+flowchart TD
+  N1(["N1 START: POST(req)"])
+  N2["N2 L74: checkApiAuth()"]
+  N3{"N3 L75: if error"}
+  N4["N4 L75: return error 401/403"]
+  N5{"N5 L76: role bukan ADMIN dan bukan TEKNISI"}
+  N6["N6 L77: return 403"]
+  N7{"N7 L80-82: try body = await req.json"}
+  N8["N8 L83-84: catch, return 400 JSON tidak valid"]
+  N9["N9 L86: peminjamanInput.safeParse(body)"]
+  N10{"N10 L87: if input tidak sukses"}
+  N11["N11 L88: return 400 schema"]
+  N12["N12 L90-97: destructure input.data, mulai transaction, tx.barang.updateMany klaim TERSEDIA"]
+  N13{"N13 L98: claimed.count sama dengan 0"}
+  N14["N14 L99: tx.barang.findUnique"]
+  N15{"N15 L100: barang tidak ada atau deletedAt tidak null"}
+  N16["N16 L101: return error 400 dari transaction"]
+  N17["N17 L103-106: return error 409 dari transaction"]
+  N18["N18 L109-124: tx.peminjaman.create, catatan ?? null"]
+  N19["N19 L126-134: tx.logAktivitas.create, detail label atau labelAset atau merek atau barang"]
+  N20["N20 L136: return peminjaman dari transaction"]
+  N21{"N21 L139: error in result"}
+  N22["N22 L140: return error result.status"]
+  N23["N23 L142: return 201"]
+  N24(["N24 EXIT"])
+
+  N1 --> N2
+  N2 --> N3
+  N3 -->|Ya| N4
+  N3 -->|Tidak| N5
+  N4 --> N24
+  N5 -->|Ya| N6
+  N5 -->|Tidak| N7
+  N6 --> N24
+  N7 -->|exception| N8
+  N7 -->|normal| N9
+  N8 --> N24
+  N9 --> N10
+  N10 -->|Ya| N11
+  N10 -->|Tidak| N12
+  N11 --> N24
+  N12 --> N13
+  N13 -->|Ya| N14
+  N13 -->|Tidak| N18
+  N14 --> N15
+  N15 -->|Ya| N16
+  N15 -->|Tidak| N17
+  N16 --> N21
+  N17 --> N21
+  N18 --> N19
+  N19 --> N20
+  N20 --> N21
+  N21 -->|Ya| N22
+  N21 -->|Tidak| N23
+  N22 --> N24
+  N23 --> N24

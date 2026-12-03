@@ -1,0 +1,53 @@
+%% CFG handler GET - app/api/peminjaman/route.ts (baris 9-71)
+%% Node = basic block / predicate. Semua return mengarah ke satu node EXIT (N21).
+%% Urutan deklarasi edge = E1..E27 pada BASIS_PATH_ANALYSIS.md.
+flowchart TD
+  N1(["N1 START: GET(req)"])
+  N2["N2 L10: checkApiAuth()"]
+  N3{"N3 L11: if error"}
+  N4["N4 L11: return error 401/403"]
+  N5["N5 L13-17: baca URL, peminjamanQuery.safeParse"]
+  N6{"N6 L18: if query tidak sukses"}
+  N7["N7 L19: return 400"]
+  N8["N8 L21-30: destructure status limit, baca userId cursor search, now, where kosong"]
+  N9{"N9 L31: if userId"}
+  N10["N10 L31: where.userId = userId"]
+  N11{"N11 L33: status sama dengan TERLAMBAT"}
+  N12["N12 L35: where.AND = lateLoanFilter(now)"]
+  N13{"N13 L36: status AKTIF atau SELESAI"}
+  N14["N14 L37: where.status = status"]
+  N15{"N15 L40: if search"}
+  N16["N16 L41-45: where.OR = tiga kondisi pencarian"]
+  N17["N17 L48-63: Promise.all findMany dan count, nextCursor = null"]
+  N18{"N18 L64: list.length lebih dari limit"}
+  N19["N19 L65-66: list.pop, nextCursor = id terakhir"]
+  N20["N20 L69-70: list.map isLoanLate, return 200"]
+  N21(["N21 EXIT"])
+
+  N1 --> N2
+  N2 --> N3
+  N3 -->|Ya| N4
+  N3 -->|Tidak| N5
+  N4 --> N21
+  N5 --> N6
+  N6 -->|Ya| N7
+  N6 -->|Tidak| N8
+  N7 --> N21
+  N8 --> N9
+  N9 -->|Ya| N10
+  N9 -->|Tidak| N11
+  N10 --> N11
+  N11 -->|Ya| N12
+  N11 -->|Tidak| N13
+  N12 --> N15
+  N13 -->|Ya| N14
+  N13 -->|Tidak| N15
+  N14 --> N15
+  N15 -->|Ya| N16
+  N15 -->|Tidak| N17
+  N16 --> N17
+  N17 --> N18
+  N18 -->|Ya| N19
+  N18 -->|Tidak| N20
+  N19 --> N20
+  N20 --> N21
