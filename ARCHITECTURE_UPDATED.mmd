@@ -1,0 +1,81 @@
+%% Arsitektur Sistem Terbaru - SARPRAS FTI UKSW
+%% Sumber: Audit langsung kode aktual (ARCHITECTURE_AUDIT_REPORT.md)
+%% Catatan: Local private storage aktif & terverifikasi lokal; S3-compatible driver tersedia di kode (belum aktif di produksi); DB produksi belum terverifikasi.
+flowchart TD
+    subgraph CLIENT["1. Pengguna & Browser"]
+        BROWSER["Pengguna (ADMIN / TEKNISI / UNIVERSITAS)\nWeb Browser (HTTP/HTTPS + Cookie fti_session)"]
+    end
+
+    subgraph FRONTEND["2. Frontend Next.js 16 (App Router + Security Headers)"]
+        LAYOUTS["Server Component Layouts & Pages\n(/admin, /petugas, /universitas, /login)\nrequireAuth() & requireRole() - tanpa middleware.ts"]
+        UI["React 19 Client UI\n(BarangManager, PinjamManager, LaporanManager,\nBarangDetailModal, halaman Universitas)"]
+        ACTIONS["Next.js Server Actions\n(actions/auth.ts, actions/verifikasi.ts)\nLogin, Register, Change Password, Verifikasi"]
+    end
+
+    subgraph SECURITY["3. Authentication & RBAC Layer"]
+        AUTH["lib/auth.ts & lib/session.ts\ncheckApiAuth() / getSession()\nVerifikasi JWT HS256 (jose) + Cek DB\n(role, statusVerifikasi, mustChangePassword, sessionVersion)\nbcryptjs password hash & lib/public-user.ts"]
+    end
+
+    subgraph BACKEND["4. Backend API Routes & Domain Services (app/api/** & lib/)"]
+        API_CORE["API Operasional Inti\n/api/barang, /api/kategori, /api/ruangan,\n/api/peminjaman & /kembali (atomic tx),\n/api/users, /api/log, /api/dashboard/stats\n(QR cache terpisah: /api/barang/[id]/qr ke Barang.qrCode)"]
+        API_EXP["API Pengeluaran, Upload, & Export\nPOST/GET /api/pengeluaran\nPUT/DELETE /api/pengeluaran/[id]\nPOST/DELETE /api/pengeluaran/[id]/nota\nGET /api/pengeluaran/export | GET /api/barang/[id]/invoice"]
+        LAMP_SVC["Layanan Validasi & Lampiran\nlib/attachment-validation.ts (maks 5 MB, maks 5 file, magic bytes, SHA-256)\nlib/lampiran-service.ts\n(Upload staging + kompensasi, serializer aman,\npenghapusan 3-fase ACTIVE ke PENDING_DELETE ke delete)"]
+        API_STREAM["Authenticated Attachment Streaming\nGET /api/lampiran/[id] (status ACTIVE only)\nDELETE /api/lampiran/[id] (3-fase retryable)\nHeaders: nosniff, private no-store, safe Content-Disposition"]
+        API_LEGACY["Legacy Base64 Attachment Read (Transisi)\nGET /api/pengeluaran/[id]/nota/[index]\nDecode Base64 Data URL di server lalu stream terautentikasi\n(tanpa membocorkan Base64 di JSON list/detail)"]
+        API_RETRY["Cron Endpoint & Retry Cleanup\nPOST /api/lampiran/cleanup (ADMIN)\nGET /api/cron/purge-expired (CRON_SECRET)\nretryPendingAttachmentDeletions() + purge barang lebih dari 6 hari\n[Jadwal cron produksi belum diverifikasi / belum dipastikan aktif]"]
+        UTILS["Utilitas Server\nexceljs (Import .xlsx: /api/barang/import/preview)\nxlsx (Export CSV/XLSX: barang, peminjaman, pengeluaran)\nzod (Validasi Input: peminjaman, pengeluaran, register)\nqrcode (QR Aset: /api/barang/[id]/qr & qr-bulk - bukan lampiran)"]
+    end
+
+    subgraph DATA["5-6. Data Access & Database Layer"]
+        PRISMA["Prisma ORM 7.9.1\nlib/prisma.ts + @prisma/adapter-pg (PrismaPg)\nInteractive $transaction & Conditional updateMany"]
+        PG[("PostgreSQL Database (9 Tabel Domain)\nMetadata: LampiranPengeluaran + 8 tabel inti\nTransisi: Pengeluaran.notaUrls (Base64 legacy)\nTerpisah: Barang.qrCode (cache QR)\n[Lokal fti_uksw_db terverifikasi; DB produksi belum diverifikasi]")]
+    end
+
+    subgraph STORAGE["7-9. Attachment Storage Layer (lib/storage/)"]
+        ADAPTER["Storage Abstraction (Adapter Pattern)\nlib/storage/index.ts & types.ts (AttachmentStorage)\nlib/storage/config.ts (STORAGE_DRIVER: local | s3)\nlib/storage/key.ts (key terstruktur + anti-traversal)"]
+        LOCAL[("Local Private Storage [Aktif Lokal]\nlib/storage/local-driver.ts (LocalStorageDriver)\nRoot privat di luar public/ (default ./storage/private)\nTerverifikasi lokal (unit + integrasi)")]
+        S3[("S3-Compatible Storage Driver [Tersedia di Kode]\nlib/storage/s3-driver.ts (S3StorageDriver)\n@aws-sdk/client-s3 (R2 / MinIO / S3)\nTeruji mock; bucket produksi BELUM aktif/terkonfigurasi")]
+    end
+
+    BROWSER -->|"Navigasi halaman"| LAYOUTS
+    BROWSER -->|"Form auth / verifikasi"| ACTIONS
+    BROWSER -->|"Fetch JSON / multipart upload"| UI
+    LAYOUTS -->|"Render & hidrasi"| UI
+    LAYOUTS -->|"Verifikasi sesi & role"| AUTH
+    ACTIONS -->|"Verifikasi & buat sesi"| AUTH
+
+    UI -->|"Operasi aset, pinjam, user, log"| API_CORE
+    UI -->|"CRUD pengeluaran & upload nota"| API_EXP
+    UI -->|"Preview / unduh / hapus lampiran baru"| API_STREAM
+    UI -->|"Preview / unduh nota Base64 lama"| API_LEGACY
+    UI -->|"Trigger retry cleanup (ADMIN)"| API_RETRY
+
+    API_CORE -->|"checkApiAuth + RBAC"| AUTH
+    API_EXP -->|"checkApiAuth + RBAC"| AUTH
+    API_STREAM -->|"checkApiAuth + RBAC"| AUTH
+    API_LEGACY -->|"checkApiAuth + RBAC"| AUTH
+    API_RETRY -->|"checkApiAuth ADMIN / CRON_SECRET"| AUTH
+
+    AUTH -->|"Cek user & sessionVersion"| PRISMA
+    API_CORE -->|"Query & $transaction"| PRISMA
+    API_CORE -.->|"exceljs (import), xlsx (export), qrcode, zod"| UTILS
+    API_EXP -.->|"xlsx (export pengeluaran), zod (validasi input)"| UTILS
+
+    API_EXP -->|"Validasi, staging, serialize, delete"| LAMP_SVC
+    API_STREAM -->|"Stream headers & 3-fase delete"| LAMP_SVC
+    API_LEGACY -->|"decodeLegacyNotaDataUrl & stream"| LAMP_SVC
+    API_RETRY -->|"retryPendingAttachmentDeletions"| LAMP_SVC
+
+    LAMP_SVC -->|"Metadata & status transaksi"| PRISMA
+    API_EXP -->|"Query Pengeluaran & Lampiran"| PRISMA
+    API_STREAM -->|"Cek metadata ACTIVE & parent"| PRISMA
+    API_LEGACY -->|"Baca Pengeluaran.notaUrls"| PRISMA
+    API_RETRY -->|"Scan PENDING_DELETE & purge"| PRISMA
+
+    PRISMA <-->|"SQL / Connection Pool"| PG
+
+    LAMP_SVC -->|"putObject / deleteObject"| ADAPTER
+    API_STREAM -->|"getObjectStream (key)"| ADAPTER
+
+    ADAPTER -->|"STORAGE_DRIVER=local (aktif lokal)"| LOCAL
+    ADAPTER -.->|"STORAGE_DRIVER=s3 (belum aktif di produksi)"| S3

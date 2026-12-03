@@ -1,0 +1,151 @@
+%% ERD Database Terbaru - Sistem Manajemen Aset SARPRAS FTI UKSW
+%% Sumber: prisma/schema.prisma, prisma/migrations/ (10 migrasi), dan ERD_DATABASE_AUDIT_REPORT.md
+%% Cakupan: 9 entitas, 11 Foreign Key (6 mandatory, 5 optional), 7 enum aktif
+erDiagram
+    KATEGORI ||--o{ BARANG : "mengklasifikasikan (RESTRICT)"
+    RUANGAN |o--o{ BARANG : "menyimpan (SET NULL)"
+    PENGELUARAN |o--o{ BARANG : "terhubung langsung (SET NULL)"
+    KELOMPOK_PEMBELIAN |o--o{ BARANG : "menaungi (SET NULL)"
+    BARANG ||--o{ PEMINJAMAN : "dipinjam dalam (RESTRICT)"
+    USER ||--o{ PEMINJAMAN : "mencatat (RESTRICT)"
+    USER ||--o{ PENGELUARAN : "menginput (RESTRICT)"
+    KELOMPOK_PEMBELIAN |o--o{ PENGELUARAN : "menaungi (SET NULL)"
+    USER ||--o{ LOG_AKTIVITAS : "merekam (RESTRICT)"
+    PENGELUARAN ||--o{ LAMPIRAN_PENGELUARAN : "memiliki lampiran (CASCADE)"
+    USER |o--o{ LAMPIRAN_PENGELUARAN : "mengunggah (SET NULL)"
+
+    USER {
+        String id PK
+        String name "nullable"
+        String email UK
+        String password "nullable, bcrypt hash"
+        String provider "default credentials"
+        Role role "ADMIN, TEKNISI, UNIVERSITAS"
+        StatusVerifikasi statusVerifikasi "PENDING, APPROVED, REJECTED"
+        Boolean mustChangePassword "default false"
+        Int sessionVersion "default 0"
+        DateTime createdAt
+        DateTime updatedAt
+    }
+
+    KATEGORI {
+        String id PK
+        String nama UK
+        String keterangan "nullable"
+        DateTime createdAt
+        DateTime updatedAt
+    }
+
+    RUANGAN {
+        String id PK
+        String kode UK
+        String nama
+        String lantai "nullable"
+        DateTime createdAt
+        DateTime updatedAt
+    }
+
+    BARANG {
+        String id PK
+        String namaBarang "nullable"
+        String progdi "nullable"
+        String label "nullable, non-unique"
+        String labelAset "nullable"
+        String sn "nullable"
+        String merek "nullable"
+        String model "nullable"
+        String tipe "nullable"
+        String vendor "nullable"
+        String keterangan "nullable"
+        KondisiBarang kondisi "BAIK, RUSAK_RINGAN, RUSAK_BERAT"
+        StatusBarang status "TERSEDIA, DIPINJAM, MAINTENANCE"
+        Int jumlah "default 1"
+        DateTime tanggalDatang "nullable"
+        DateTime tanggalPindah "nullable"
+        Float harga "nullable"
+        String sumberTahun "nullable"
+        Int pembelianKe "nullable"
+        Boolean hasSticker "default false"
+        String qrCode "nullable"
+        String foto "nullable"
+        String kategoriId FK "NOT NULL, RESTRICT"
+        String ruanganId FK "nullable, SET NULL"
+        String pengeluaranId FK "nullable, jalur langsung, SET NULL"
+        String kelompokPembelianId FK "nullable, SET NULL"
+        DateTime deletedAt "nullable, soft delete"
+        DateTime createdAt
+        DateTime updatedAt
+    }
+
+    PEMINJAMAN {
+        String id PK
+        String barangId FK "NOT NULL, RESTRICT"
+        String userId FK "NOT NULL, petugas pencatat, RESTRICT"
+        String namaPeminjam "peminjam aktual, non-FK"
+        String ruanganTujuan "free-text, non-FK"
+        DateTime tanggalPinjam
+        DateTime tanggalKembali "nullable"
+        DateTime deadlineKembali
+        StatusPeminjaman status "AKTIF, SELESAI"
+        Boolean terlambat "default false"
+        String catatan "nullable"
+        DateTime createdAt
+        DateTime updatedAt
+    }
+
+    PENGELUARAN {
+        String id PK
+        String judul
+        String namaBarang "nullable"
+        String progdi "nullable"
+        String deskripsi "nullable"
+        Float nominal
+        DateTime tanggal
+        JenisPengeluaran jenis "PEMBELIAN_ASET, MAINTENANCE, LAINNYA"
+        String jenisBukti "nullable: SPB, KWITANSI, NOTA"
+        String nomorBukti "nullable"
+        StringArray notaUrls "String[], transisi legacy"
+        String kodePembelian "nullable, non-FK"
+        Int pembelianKe "nullable"
+        String userId FK "NOT NULL, RESTRICT"
+        String kelompokPembelianId FK "nullable, SET NULL"
+        DateTime createdAt
+        DateTime updatedAt
+    }
+
+    KELOMPOK_PEMBELIAN {
+        String id PK
+        String kode UK "MMYYYY-NNN"
+        DateTime tanggal
+        Int pembelianKe
+        DateTime createdAt
+        DateTime updatedAt
+    }
+
+    LOG_AKTIVITAS {
+        String id PK
+        AksiLog aksi "CREATE, UPDATE, DELETE, IMPORT"
+        String entitas "default BARANG"
+        String entitasId "nullable, polimorfik non-FK"
+        String detail
+        String userId FK "NOT NULL, RESTRICT"
+        DateTime createdAt
+    }
+
+    LAMPIRAN_PENGELUARAN {
+        String id PK
+        String pengeluaranId FK "NOT NULL, CASCADE"
+        String uploadedById FK "nullable, SET NULL"
+        String storageDriver "local atau s3"
+        String storageKey UK
+        String originalName
+        String mimeType
+        Int sizeBytes
+        String sha256
+        String status "ACTIVE atau PENDING_DELETE"
+        DateTime deleteRequestedAt "nullable"
+        String deleteRequestedById "nullable, audit non-FK"
+        String deleteError "nullable"
+        Int deleteAttempts "default 0"
+        DateTime createdAt
+    }
