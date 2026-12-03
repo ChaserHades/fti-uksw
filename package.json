@@ -41,14 +41,14 @@
     "@types/qrcode": "^1.5.5",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "@vitest/coverage-v8": "^5.1.1",
+    "@vitest/coverage-v8": "^4.1.12",
     "eslint": "^9",
     "eslint-config-next": "16.2.6",
     "prisma": "^7.9.0",
     "tailwindcss": "^4.3.0",
     "ts-node": "^10.9.2",
     "typescript": "^5",
-    "vitest": "^5.1.1"
+    "vitest": "^4.1.12"
   },
   "ignoreScripts": [
     "sharp",
