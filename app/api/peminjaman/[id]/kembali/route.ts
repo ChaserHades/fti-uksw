@@ -14,46 +14,62 @@ export async function POST(_: Request, { params }: Params) {
   }
 
   const { id } = await params;
-  const peminjaman = await prisma.peminjaman.findUnique({ where: { id } });
-  if (!peminjaman || peminjaman.status === "SELESAI")
-    return NextResponse.json({ error: "Peminjaman tidak valid" }, { status: 400 });
-
-  // Persisten: jika kembali melewati deadline, terlambat = true
   const now = new Date();
-  const wasLate = isLoanLate(peminjaman, now);
 
-  const barang = await prisma.barang.findUnique({ where: { id: peminjaman.barangId } });
+  const result = await prisma.$transaction(async (tx) => {
+    // Pembaruan bersyarat memastikan hanya satu transaksi yang dapat menyelesaikan peminjaman aktif.
+    const claimed = await tx.peminjaman.updateMany({
+      where: { id, status: "AKTIF" },
+      data: { status: "SELESAI", tanggalKembali: now },
+    });
 
-  const transactions: any[] = [
-    prisma.peminjaman.update({
-      where: { id },
-      data: { status: "SELESAI", tanggalKembali: now, terlambat: wasLate },
-    })
-  ];
+    if (claimed.count === 0) {
+      const existing = await tx.peminjaman.findUnique({ where: { id } });
+      if (!existing) {
+        return { error: "Peminjaman tidak valid", status: 400 };
+      }
+      return {
+        error: "Peminjaman sudah dikembalikan sebelumnya. Muat ulang data sebelum mencoba lagi.",
+        status: 409,
+      };
+    }
 
-  if (barang && barang.deletedAt === null) {
-    transactions.push(
-      prisma.barang.update({
-        where: { id: peminjaman.barangId },
+    const peminjaman = await tx.peminjaman.findUniqueOrThrow({ where: { id } });
+
+    // Evaluasi keterlambatan memakai status AKTIF sebelum transisi; hasil persisten disimpan ke kolom terlambat.
+    const wasLate = isLoanLate({ ...peminjaman, status: "AKTIF" }, now);
+    const updated = wasLate !== peminjaman.terlambat
+      ? await tx.peminjaman.update({
+          where: { id },
+          data: { terlambat: wasLate },
+        })
+      : peminjaman;
+
+    const barang = await tx.barang.findUnique({ where: { id: peminjaman.barangId } });
+
+    if (barang && barang.deletedAt === null) {
+      await tx.barang.updateMany({
+        where: { id: peminjaman.barangId, deletedAt: null },
         data: { status: "TERSEDIA" },
-      })
-    );
-  }
+      });
+    }
 
-  transactions.push(
-    prisma.logAktivitas.create({
+    await tx.logAktivitas.create({
       data: {
         aksi: "UPDATE",
         entitas: "PEMINJAMAN",
         entitasId: peminjaman.id,
         detail: `Pengembalian barang ${barang?.label || barang?.labelAset || barang?.merek || "barang"} dari ${peminjaman.namaPeminjam}`,
         userId: session.id,
-      }
-    })
-  );
+      },
+    });
 
-  const results = await prisma.$transaction(transactions);
-  const updated = results[0];
+    return { peminjaman: updated };
+  });
 
-  return NextResponse.json(updated);
+  if ("error" in result) {
+    return NextResponse.json({ error: result.error }, { status: result.status });
+  }
+
+  return NextResponse.json(result.peminjaman);
 }

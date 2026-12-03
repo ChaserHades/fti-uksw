@@ -223,6 +223,72 @@ test('peminjaman with real HTTP, Prisma and PostgreSQL', { timeout: 120_000 }, a
       assert.deepEqual(await state(id), { status: 'DIPINJAM', loans: 2, active: 1, logs: 2 });
     });
 
+    await t.test('two overlapping return requests: one 200, one 409, one return log (three rounds)', async () => {
+      for (let round = 0; round < 3; round++) {
+        const id = await asset();
+        const created = await borrow(id, `Return borrower ${round}`, 'admin');
+        assert.equal(created.status, 201);
+        const loan = await created.json();
+
+        await blocker.query('BEGIN');
+        await blocker.query('SELECT id FROM peminjaman WHERE id = $1 FOR UPDATE', [loan.id]);
+        const pending = Promise.all([
+          send(`/api/peminjaman/${loan.id}/kembali`, {}, 'admin'),
+          send(`/api/peminjaman/${loan.id}/kembali`, {}, 'tech'),
+        ]);
+        pending.catch(() => {});
+        try {
+          // Both HTTP return requests must be waiting on the peminjaman row lock before release.
+          let waiting = 0;
+          for (let i = 0; i < 60; i++) {
+            const { rows: [row] } = await db.query(`SELECT count(*)::int AS n FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock'`);
+            waiting = row.n;
+            if (waiting >= 2) break;
+            await pause(50);
+          }
+          assert.ok(waiting >= 2, 'Both return requests should overlap inside PostgreSQL');
+        } finally {
+          await blocker.query('COMMIT');
+        }
+
+        const responses = await pending;
+        assert.deepEqual(responses.map(r => r.status).sort(), [200, 409]);
+        const winner = await responses.find(r => r.status === 200).json();
+        assert.equal(winner.id, loan.id);
+        assert.equal(winner.status, 'SELESAI');
+        assert.ok(winner.tanggalKembali);
+
+        const loser = await responses.find(r => r.status === 409).json();
+        assert.match(loser.error, /sudah dikembalikan/);
+
+        assert.deepEqual(await state(id), { status: 'TERSEDIA', loans: 1, active: 0, logs: 1 });
+        const { rows: [{ returnLogs }] } = await db.query(
+          `SELECT count(*)::int AS "returnLogs" FROM log_aktivitas
+           WHERE entitas = 'PEMINJAMAN' AND aksi = 'UPDATE' AND "entitasId" = $1`,
+          [loan.id],
+        );
+        assert.equal(returnLogs, 1, 'Exactly one return activity log must be recorded');
+
+        // Repeated return after completion must also be rejected with 409 and no extra log.
+        const retry = await send(`/api/peminjaman/${loan.id}/kembali`, {}, 'tech');
+        assert.equal(retry.status, 409);
+        const { rows: [{ returnLogs: returnLogsAfterRetry }] } = await db.query(
+          `SELECT count(*)::int AS "returnLogs" FROM log_aktivitas
+           WHERE entitas = 'PEMINJAMAN' AND aksi = 'UPDATE' AND "entitasId" = $1`,
+          [loan.id],
+        );
+        assert.equal(returnLogsAfterRetry, 1);
+
+        // Re-borrowing after concurrent return must succeed cleanly.
+        const reborrow = await borrow(id, `Reborrower ${round}`, 'tech');
+        assert.equal(reborrow.status, 201);
+        assert.deepEqual(await state(id), { status: 'DIPINJAM', loans: 2, active: 1, logs: 2 });
+      }
+      // Invalid/non-existent loan ID still returns 400.
+      assert.equal((await send(`/api/peminjaman/${randomUUID()}/kembali`, {}, 'admin')).status, 400);
+    });
+
     await t.test('anonymous and university users cannot borrow', async () => {
       const id = await asset();
       assert.equal((await borrow(id, 'Anonymous', null)).status, 401);

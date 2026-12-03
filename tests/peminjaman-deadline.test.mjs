@@ -178,11 +178,33 @@ for (const [now, expected] of [
 ]) {
   test(`return persists lateness at ${now} without changing the return flow`, async () => {
     const writes = [];
+    let current = { ...fixtures[0] };
     const prisma = {
-      peminjaman: { findUnique: async () => fixtures[0], update: q => { writes.push(q.data); return Promise.resolve(q.data); } },
-      barang: { findUnique: async () => ({ id: 'asset', deletedAt: null }), update: q => { writes.push(q.data); return Promise.resolve(q.data); } },
-      logAktivitas: { create: q => { writes.push(q.data); return Promise.resolve(q.data); } },
-      $transaction: async queries => Promise.all(queries),
+      peminjaman: {
+        updateMany: async q => {
+          if (q.where.id === current.id && current.status === q.where.status) {
+            current = { ...current, ...q.data };
+            writes.push(q.data);
+            return { count: 1 };
+          }
+          return { count: 0 };
+        },
+        findUnique: async () => current,
+        findUniqueOrThrow: async () => current,
+        update: async q => {
+          current = { ...current, ...q.data };
+          return current;
+        },
+      },
+      barang: {
+        findUnique: async () => ({ id: 'asset', deletedAt: null }),
+        updateMany: async q => {
+          writes.push(q.data);
+          return { count: 1 };
+        },
+      },
+      logAktivitas: { create: async q => { writes.push(q.data); return q.data; } },
+      $transaction: async fn => (typeof fn === 'function' ? fn(prisma) : Promise.all(fn)),
     };
     const api = load('app/api/peminjaman/[id]/kembali/route.ts', { now, prisma });
     const result = await api.POST(request(''), { params: Promise.resolve({ id: 'today' }) });
