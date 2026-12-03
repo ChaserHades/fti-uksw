@@ -48,3 +48,11 @@ next-env.d.ts
 # prisma generated
 /generated/
 
+# local private attachment storage
+/storage/
+
+# local IDE settings & partial screenshot artifacts
+.vscode/
+/Dokumentasi_TTU3/
+
+

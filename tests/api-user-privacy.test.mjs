@@ -61,6 +61,18 @@ function load(file, prisma, session = user) {
       if (name === '@/lib/prisma') return { prisma };
       if (name === '@/lib/session') return { getSession: async () => session };
       if (name === '@/lib/auth') return { checkApiAuth: async () => ({ session, error: session ? null : Response.json({ error: 'Unauthorized' }, { status: 401 }) }) };
+      if (name === '@/lib/storage/index') {
+        const storage = {
+          driver: 'local',
+          putObject: async input => ({ driver: 'local', key: input.key, sizeBytes: input.body.length }),
+          getObjectStream: async () => { throw new Error('unused'); },
+          deleteObject: async () => {},
+        };
+        return {
+          ...read('lib/storage/index.ts'),
+          getAttachmentStorage: () => storage,
+        };
+      }
       if (name.startsWith('@/')) return read(name.slice(2) + '.ts');
       return requireDependency(name);
     };
@@ -142,16 +154,29 @@ test('GET expense detail: nested user is safe', async () => {
 for (const method of ['POST', 'DELETE']) {
   test(`${method} nota: attachment mutation preserved, safe response`, async () => {
     let update;
-    const handler = load('app/api/pengeluaran/[id]/nota/route.ts', { pengeluaran: {
-      findUnique: async () => expense,
-      update: async q => { update = q.data; return project(expense, q); },
-    } });
-    const fd = new FormData(); fd.set('nota', new File(['fixture'], 'nota.pdf', { type: 'application/pdf' }));
+    let logged = false;
+    const txPrisma = {
+      pengeluaran: {
+        findUnique: async () => ({ ...expense, lampiran: [] }),
+        update: async q => { update = q.data; return project({ ...expense, lampiran: q.data.lampiran?.create ?? [] }, q); },
+      },
+      logAktivitas: { create: async () => { logged = true; return { id: 'log-1' }; } },
+      $transaction: async fn => fn(txPrisma),
+    };
+    const handler = load('app/api/pengeluaran/[id]/nota/route.ts', txPrisma);
+    const fd = new FormData();
+    fd.set('nota', new File(['%PDF-1.4 fixture'], 'nota.pdf', { type: 'application/pdf' }));
     const body = await json(await handler[method](request('/api/pengeluaran/expense-1/nota', method,
       method === 'POST' ? fd : { url: 'old-nota' }), params('expense-1')));
     assertProfile(body.user);
-    if (method === 'POST') assert.match(update.notaUrls.push, /^data:application\/pdf;base64,/);
-    else assert.equal(update.notaUrls.set.length, 0);
+    assert.ok(logged);
+    if (method === 'POST') {
+      assert.equal(update.lampiran.create.length, 1);
+      assert.equal(update.lampiran.create[0].mimeType, 'application/pdf');
+      assert.ok(!JSON.stringify(body).includes('data:application/pdf'));
+    } else {
+      assert.equal(update.notaUrls.set.length, 0);
+    }
   });
 }
 for (const mode of ['group', 'legacy']) {

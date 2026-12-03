@@ -126,17 +126,35 @@ export default function CashflowUniversitasPage() {
                   <td className="td-sm">{fDateShort(p.tanggal)}</td>
                   <td className="td-sm">{p.user.name ?? ""}</td>
                   <td>
-                    {p.notaUrls && p.notaUrls.length > 0 ? (
-                      <div style={{ display: "flex", gap: 4 }}>
-                        {p.notaUrls.map((url, i) => (
-                          <a key={i} href={url} target="_blank" rel="noopener" className="btn btn-ghost btn-icon btn-sm" title={`Lihat Nota ${i + 1}`}>
-                            <i className="ti ti-file-check" />
-                          </a>
-                        ))}
-                      </div>
-                    ) : (
-                      <span style={{ fontSize: 11, color: "var(--text-muted)" }}></span>
-                    )}
+                    {(() => {
+                      const attachments =
+                        Array.isArray(p.lampiran) && p.lampiran.length > 0
+                          ? p.lampiran
+                          : (p.notaUrls ?? []).map((url, idx) => ({
+                              id: `legacy-${idx}`,
+                              originalName: `Nota ${idx + 1}`,
+                              url,
+                            }));
+                      if (attachments.length === 0) {
+                        return <span style={{ fontSize: 11, color: "var(--text-muted)" }}></span>;
+                      }
+                      return (
+                        <div style={{ display: "flex", gap: 4 }}>
+                          {attachments.map((att, i) => (
+                            <a
+                              key={att.id || i}
+                              href={att.url}
+                              target="_blank"
+                              rel="noopener"
+                              className="btn btn-ghost btn-icon btn-sm"
+                              title={`Lihat ${att.originalName}`}
+                            >
+                              <i className="ti ti-file-check" />
+                            </a>
+                          ))}
+                        </div>
+                      );
+                    })()}
                   </td>
                 </tr>
               ))}

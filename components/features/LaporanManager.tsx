@@ -55,6 +55,38 @@ function getFileType(url: string): "image" | "pdf" | "other" {
   return "other";
 }
 
+function getAttachmentType(att: { mimeType?: string; url: string }): "image" | "pdf" | "other" {
+  if (att.mimeType) {
+    if (att.mimeType.startsWith("image/")) return "image";
+    if (att.mimeType === "application/pdf") return "pdf";
+    return "other";
+  }
+  return getFileType(att.url);
+}
+
+function formatBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function resolveAttachments(p: Pengeluaran) {
+  if (Array.isArray(p.lampiran) && p.lampiran.length > 0) {
+    return p.lampiran;
+  }
+  return (p.notaUrls ?? []).map((url, idx) => ({
+    id: `legacy-${idx}`,
+    originalName: `Nota #${idx + 1}`,
+    mimeType: "",
+    sizeBytes: 0,
+    createdAt: p.createdAt,
+    url,
+    isLegacy: true,
+    legacyIndex: idx,
+  }));
+}
+
 /** Generate kode preview from jenisBukti, nomorBukti, tanggal, pembelianKe */
 function generateKodePreview(tanggal: string, pembelianKe: string, jenisBukti: string, nomorBukti: string): string {
   if (!tanggal || !pembelianKe || isNaN(parseInt(pembelianKe, 10))) return "";
@@ -81,8 +113,16 @@ export default function LaporanManager({ role = "ADMIN" }: { role?: string }) {
 
   const [confirmDel, setConfirmDel] = useState<{ id: string, judul: string } | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
-  const [confirmDelNota, setConfirmDelNota] = useState<{ id: string, url: string } | null>(null);
+  const [confirmDelNota, setConfirmDelNota] = useState<{
+    pengeluaranId: string;
+    attachmentId: string;
+    originalName: string;
+    url: string;
+    isLegacy?: boolean;
+    legacyIndex?: number;
+  } | null>(null);
   const [isDeletingNota, setIsDeletingNota] = useState(false);
+  const [uploadingNota, setUploadingNota] = useState(false);
 
   const [cursor, setCursor] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -371,11 +411,11 @@ export default function LaporanManager({ role = "ADMIN" }: { role?: string }) {
                   {role === "ADMIN" && (
                     <td>
                       <div className="action-row">
-                        {p.notaUrls && p.notaUrls.length > 0 && (
+                        {resolveAttachments(p).length > 0 && (
                           <button
                             className="btn btn-ghost btn-icon btn-sm"
                             onClick={() => setViewInvoice(p)}
-                            title={`Lihat ${p.notaUrls.length} Nota/Invoice`}
+                            title={`Lihat ${resolveAttachments(p).length} Nota/Invoice`}
                           >
                             <i className="ti ti-eye" />
                           </button>
@@ -392,11 +432,11 @@ export default function LaporanManager({ role = "ADMIN" }: { role?: string }) {
                   {role === "UNIVERSITAS" && (
                     <td>
                       <div className="action-row">
-                        {p.notaUrls && p.notaUrls.length > 0 ? (
+                        {resolveAttachments(p).length > 0 ? (
                           <button
                             className="btn btn-ghost btn-icon btn-sm"
                             onClick={() => setViewInvoice(p)}
-                            title={`Lihat ${p.notaUrls.length} Nota`}
+                            title={`Lihat ${resolveAttachments(p).length} Nota`}
                           >
                             <i className="ti ti-eye" />
                           </button>
@@ -453,7 +493,7 @@ export default function LaporanManager({ role = "ADMIN" }: { role?: string }) {
       <ConfirmModal
         isOpen={!!confirmDelNota}
         title="Hapus Nota?"
-        message="Apakah Anda yakin ingin menghapus nota ini? Tindakan ini tidak dapat dibatalkan."
+        message={`Apakah Anda yakin ingin menghapus lampiran "${confirmDelNota?.originalName ?? "nota ini"}"? Tindakan ini tidak dapat dibatalkan.`}
         confirmLabel="Ya, Hapus"
         danger
         isLoading={isDeletingNota}
@@ -461,13 +501,32 @@ export default function LaporanManager({ role = "ADMIN" }: { role?: string }) {
           if (!confirmDelNota) return;
           setIsDeletingNota(true);
           try {
-            await api.delete(`/api/pengeluaran/${confirmDelNota.id}/nota`, { url: confirmDelNota.url });
+            if (!confirmDelNota.isLegacy) {
+              const res = await fetch(`/api/lampiran/${confirmDelNota.attachmentId}`, { method: "DELETE" });
+              if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.error || "Gagal menghapus lampiran");
+              }
+            } else {
+              await api.delete(`/api/pengeluaran/${confirmDelNota.pengeluaranId}/nota`, {
+                legacyIndex: confirmDelNota.legacyIndex,
+                url: confirmDelNota.url,
+              });
+            }
             toast.success("Nota dihapus");
             load();
-            setViewInvoice(prev => prev ? { ...prev, notaUrls: prev.notaUrls.filter(u => u !== confirmDelNota.url) } : null);
+            setViewInvoice(prev => {
+              if (!prev) return null;
+              const nextLampiran = resolveAttachments(prev).filter(a => a.id !== confirmDelNota.attachmentId);
+              return {
+                ...prev,
+                lampiran: nextLampiran,
+                notaUrls: nextLampiran.map(a => a.url),
+              };
+            });
             setConfirmDelNota(null);
-          } catch {
-            toast.error("Gagal menghapus nota");
+          } catch (e: any) {
+            toast.error(e?.message || "Gagal menghapus nota");
           } finally {
             setIsDeletingNota(false);
           }
@@ -642,174 +701,202 @@ export default function LaporanManager({ role = "ADMIN" }: { role?: string }) {
 
       {/* View Invoice Modal */}
       <Modal open={!!viewInvoice} onClose={() => setViewInvoice(null)} title={viewInvoice ? `Invoice: ${viewInvoice.judul}` : "Invoice"}>
-        {viewInvoice && viewInvoice.notaUrls && viewInvoice.notaUrls.length > 0 && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-            {/* Invoice metadata */}
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-              <div>
-                <span style={{ fontSize: 11, color: "var(--text-secondary)", display: "block" }}>Judul</span>
-                <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>{viewInvoice.judul}</span>
+        {viewInvoice && (() => {
+          const attachments = resolveAttachments(viewInvoice);
+          const handleInlineUpload = async (inputId: string) => {
+            const input = document.getElementById(inputId) as HTMLInputElement | null;
+            const file = input?.files?.[0];
+            if (!file) return toast.error("Pilih file terlebih dahulu");
+            if (file.size > 5 * 1024 * 1024) {
+              return toast.error("Ukuran file melebihi batas maksimal 5 MB");
+            }
+            const fd = new FormData();
+            fd.append("nota", file);
+            setUploadingNota(true);
+            try {
+              const res = await fetch(`/api/pengeluaran/${viewInvoice.id}/nota`, { method: "POST", body: fd });
+              if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.error || "Gagal mengunggah nota");
+              }
+              toast.success("Nota ditambahkan");
+              if (input) input.value = "";
+              load();
+              const updated = await res.json();
+              setViewInvoice(updated);
+            } catch (e: any) {
+              toast.error(e?.message || "Gagal mengunggah nota");
+            } finally {
+              setUploadingNota(false);
+            }
+          };
+
+          if (attachments.length === 0) {
+            return (
+              <div className="empty-state" style={{ padding: 32 }}>
+                <i className="ti ti-file-off" style={{ fontSize: 36 }} />
+                <p style={{ marginBottom: 16 }}>Tidak ada file nota untuk invoice ini.</p>
+                {role === "ADMIN" && (
+                  <div style={{ marginTop: 8, padding: 16, border: "1px dashed rgba(255,255,255,0.2)", borderRadius: 8, background: "rgba(255,255,255,0.01)", textAlign: "left" }}>
+                    <label className="form-label" style={{ marginBottom: 8, display: "block" }}>Tambah Nota Pertama (maks 5 MB, maks 5 file)</label>
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <input
+                        type="file"
+                        className="input"
+                        accept="image/*,.pdf,.doc,.docx"
+                        style={{ flex: 1 }}
+                        id={`add-first-nota-${viewInvoice.id}`}
+                        disabled={uploadingNota}
+                      />
+                      <button
+                        className="btn btn-primary"
+                        disabled={uploadingNota}
+                        onClick={() => handleInlineUpload(`add-first-nota-${viewInvoice.id}`)}
+                      >
+                        {uploadingNota ? <><div className="spinner" style={{ width: 14, height: 14 }} /> Mengunggah…</> : <><i className="ti ti-upload" /> Upload</>}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
-              <div>
-                <span style={{ fontSize: 11, color: "var(--text-secondary)", display: "block" }}>Nominal</span>
-                <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>Rp {viewInvoice.nominal.toLocaleString("id-ID")}</span>
-              </div>
-              <div>
-                <span style={{ fontSize: 11, color: "var(--text-secondary)", display: "block" }}>Tanggal</span>
-                <span style={{ color: "var(--text-primary)" }}>{fDateShort(viewInvoice.tanggal)}</span>
-              </div>
-              {viewInvoice.kodePembelian && (
+            );
+          }
+
+          return (
+            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+              {/* Invoice metadata */}
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
                 <div>
-                  <span style={{ fontSize: 11, color: "var(--text-secondary)", display: "block" }}>Kode Pembelian</span>
-                  <span className="badge badge-info" style={{ fontSize: 12, fontFamily: "var(--font-mono, monospace)" }}>{viewInvoice.kodePembelian}</span>
+                  <span style={{ fontSize: 11, color: "var(--text-secondary)", display: "block" }}>Judul</span>
+                  <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>{viewInvoice.judul}</span>
+                </div>
+                <div>
+                  <span style={{ fontSize: 11, color: "var(--text-secondary)", display: "block" }}>Nominal</span>
+                  <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>Rp {viewInvoice.nominal.toLocaleString("id-ID")}</span>
+                </div>
+                <div>
+                  <span style={{ fontSize: 11, color: "var(--text-secondary)", display: "block" }}>Tanggal</span>
+                  <span style={{ color: "var(--text-primary)" }}>{fDateShort(viewInvoice.tanggal)}</span>
+                </div>
+                {viewInvoice.kodePembelian && (
+                  <div>
+                    <span style={{ fontSize: 11, color: "var(--text-secondary)", display: "block" }}>Kode Pembelian</span>
+                    <span className="badge badge-info" style={{ fontSize: 12, fontFamily: "var(--font-mono, monospace)" }}>{viewInvoice.kodePembelian}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* File viewer (horizontal scroll kalau > 1 nota) */}
+              <div
+                style={{
+                  borderTop: "1px solid rgba(255,255,255,0.1)",
+                  paddingTop: 16,
+                  display: "flex",
+                  flexDirection: "row",
+                  gap: 16,
+                  overflowX: "auto",
+                  paddingBottom: 8,
+                }}
+              >
+                {attachments.map((att, idx) => {
+                  const viewType = getAttachmentType(att);
+                  const downloadUrl = att.url.startsWith("/api/") ? `${att.url}?download=1` : att.url;
+                  const sizeText = formatBytes(att.sizeBytes);
+                  return (
+                    <div
+                      key={att.id || idx}
+                      style={{
+                        flex: "0 0 320px",
+                        position: "relative",
+                        padding: 12,
+                        border: "1px solid rgba(255,255,255,0.1)",
+                        borderRadius: 8,
+                        background: "rgba(255,255,255,0.02)",
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ fontSize: 12, color: "var(--text-primary)", fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={att.originalName}>
+                            {att.originalName || `Nota #${idx + 1}`}
+                          </div>
+                          {sizeText && (
+                            <div style={{ fontSize: 10, color: "var(--text-muted)" }}>{sizeText}</div>
+                          )}
+                        </div>
+                        <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                          <a href={downloadUrl} download={att.originalName} className="btn btn-ghost btn-sm" title="Unduh Lampiran">
+                            <i className="ti ti-download" />
+                          </a>
+                          {role === "ADMIN" && (
+                            <button
+                              className="btn btn-danger btn-sm"
+                              onClick={() => {
+                                setConfirmDelNota({
+                                  pengeluaranId: viewInvoice.id,
+                                  attachmentId: att.id,
+                                  originalName: att.originalName || `Nota #${idx + 1}`,
+                                  url: att.url,
+                                  isLegacy: att.isLegacy,
+                                  legacyIndex: att.legacyIndex,
+                                });
+                              }}
+                            >
+                              <i className="ti ti-trash" /> Hapus
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {viewType === "image" ? (
+                        <img
+                          src={att.url}
+                          alt={att.originalName || `Nota ${idx + 1}`}
+                          style={{ width: "100%", maxHeight: 400, objectFit: "contain", borderRadius: 8, background: "rgba(255,255,255,0.03)" }}
+                        />
+                      ) : viewType === "pdf" ? (
+                        <iframe
+                          src={att.url}
+                          title={att.originalName || `Nota PDF ${idx + 1}`}
+                          style={{ width: "100%", height: 400, borderRadius: 8, border: "1px solid rgba(255,255,255,0.1)" }}
+                        />
+                      ) : (
+                        <div style={{ textAlign: "center", padding: 32 }}>
+                          <i className="ti ti-file-text" style={{ fontSize: 48, color: "var(--text-muted)", display: "block", marginBottom: 12 }} />
+                          <a href={downloadUrl} download={att.originalName} className="btn btn-primary" target="_blank" rel="noopener">
+                            <i className="ti ti-download" /> Download File
+                          </a>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Add New Nota Inline */}
+              {role === "ADMIN" && (
+                <div style={{ marginTop: 8, padding: 16, border: "1px dashed rgba(255,255,255,0.2)", borderRadius: 8, background: "rgba(255,255,255,0.01)" }}>
+                  <label className="form-label" style={{ marginBottom: 8, display: "block" }}>Tambah Nota Baru (maks 5 MB, maks 5 file)</label>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <input
+                      type="file"
+                      className="input"
+                      accept="image/*,.pdf,.doc,.docx"
+                      style={{ flex: 1 }}
+                      id={`add-nota-${viewInvoice.id}`}
+                      disabled={uploadingNota}
+                    />
+                    <button
+                      className="btn btn-primary"
+                      disabled={uploadingNota}
+                      onClick={() => handleInlineUpload(`add-nota-${viewInvoice.id}`)}
+                    >
+                      {uploadingNota ? <><div className="spinner" style={{ width: 14, height: 14 }} /> Mengunggah…</> : <><i className="ti ti-upload" /> Upload</>}
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
-
-                        {/* File viewer (horizontal scroll kalau > 1 nota) */}
-            <div
-              style={{
-                borderTop: "1px solid rgba(255,255,255,0.1)",
-                paddingTop: 16,
-                display: "flex",
-                flexDirection: "row",
-                gap: 16,
-                overflowX: "auto",
-                paddingBottom: 8,
-              }}
-            >
-              {viewInvoice.notaUrls.map((url, idx) => (
-                <div
-                  key={idx}
-                  style={{
-                    flex: "0 0 320px",
-                    position: "relative",
-                    padding: 12,
-                    border: "1px solid rgba(255,255,255,0.1)",
-                    borderRadius: 8,
-                    background: "rgba(255,255,255,0.02)",
-                  }}
-                >
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-                    <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>Nota #{idx + 1}</span>
-                    {role === "ADMIN" && (
-                      <button
-                        className="btn btn-danger btn-sm"
-                        onClick={() => {
-                          setConfirmDelNota({ id: viewInvoice.id, url });
-                        }}
-                      >
-                        <i className="ti ti-trash" /> Hapus
-                      </button>
-                    )}
-                  </div>
-                  {getFileType(url) === "image" ? (
-                    <img
-                      src={url}
-                      alt={`Nota ${idx + 1}`}
-                      style={{ width: "100%", maxHeight: 400, objectFit: "contain", borderRadius: 8, background: "rgba(255,255,255,0.03)" }}
-                    />
-                  ) : getFileType(url) === "pdf" ? (
-                    <iframe
-                      src={url}
-                      title={`Nota PDF ${idx + 1}`}
-                      style={{ width: "100%", height: 400, borderRadius: 8, border: "1px solid rgba(255,255,255,0.1)" }}
-                    />
-                  ) : (
-                    <div style={{ textAlign: "center", padding: 32 }}>
-                      <i className="ti ti-file-text" style={{ fontSize: 48, color: "var(--text-muted)", display: "block", marginBottom: 12 }} />
-                      <a href={url} download className="btn btn-primary" target="_blank" rel="noopener">
-                        <i className="ti ti-download" /> Download File
-                      </a>
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-
-            {/* Add New Nota Inline */}
-            {role === "ADMIN" && (
-              <div style={{ marginTop: 8, padding: 16, border: "1px dashed rgba(255,255,255,0.2)", borderRadius: 8, background: "rgba(255,255,255,0.01)" }}>
-                <label className="form-label" style={{ marginBottom: 8, display: "block" }}>Tambah Nota Baru</label>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <input 
-                    type="file" 
-                    className="input" 
-                    accept="image/*,.pdf,.doc,.docx"
-                    style={{ flex: 1 }}
-                    id={`add-nota-${viewInvoice.id}`}
-                  />
-                  <button 
-                    className="btn btn-primary"
-                    onClick={async () => {
-                      const input = document.getElementById(`add-nota-${viewInvoice.id}`) as HTMLInputElement;
-                      const file = input.files?.[0];
-                      if (!file) return toast.error("Pilih file terlebih dahulu");
-                      const fd = new FormData();
-                      fd.append("nota", file);
-                      try {
-                        const res = await fetch(`/api/pengeluaran/${viewInvoice.id}/nota`, { method: "POST", body: fd });
-                        if (!res.ok) throw new Error("Gagal mengunggah nota");
-                        toast.success("Nota ditambahkan");
-                        input.value = "";
-                        load();
-                        const updated = await res.json();
-                        setViewInvoice(updated);
-                      } catch (e: any) {
-                        toast.error(e.message || "Gagal mengunggah nota");
-                      }
-                    }}
-                  >
-                    <i className="ti ti-upload" /> Upload
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-        {viewInvoice && (!viewInvoice.notaUrls || viewInvoice.notaUrls.length === 0) && (
-          <div className="empty-state" style={{ padding: 32 }}>
-            <i className="ti ti-file-off" style={{ fontSize: 36 }} />
-            <p style={{ marginBottom: 16 }}>Tidak ada file nota untuk invoice ini.</p>
-            {role === "ADMIN" && (
-              <div style={{ marginTop: 8, padding: 16, border: "1px dashed rgba(255,255,255,0.2)", borderRadius: 8, background: "rgba(255,255,255,0.01)", textAlign: "left" }}>
-                <label className="form-label" style={{ marginBottom: 8, display: "block" }}>Tambah Nota Pertama</label>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <input 
-                    type="file" 
-                    className="input" 
-                    accept="image/*,.pdf,.doc,.docx"
-                    style={{ flex: 1 }}
-                    id={`add-first-nota-${viewInvoice.id}`}
-                  />
-                  <button 
-                    className="btn btn-primary"
-                    onClick={async () => {
-                      const input = document.getElementById(`add-first-nota-${viewInvoice.id}`) as HTMLInputElement;
-                      const file = input.files?.[0];
-                      if (!file) return toast.error("Pilih file terlebih dahulu");
-                      const fd = new FormData();
-                      fd.append("nota", file);
-                      try {
-                        const res = await fetch(`/api/pengeluaran/${viewInvoice.id}/nota`, { method: "POST", body: fd });
-                        if (!res.ok) throw new Error("Gagal mengunggah nota");
-                        toast.success("Nota ditambahkan");
-                        input.value = "";
-                        load();
-                        const updated = await res.json();
-                        setViewInvoice(updated);
-                      } catch (e: any) {
-                        toast.error(e.message || "Gagal mengunggah nota");
-                      }
-                    }}
-                  >
-                    <i className="ti ti-upload" /> Upload
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
+          );
+        })()}
       </Modal>
 
       <UnifiedExportModal

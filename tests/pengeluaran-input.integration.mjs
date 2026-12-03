@@ -24,6 +24,7 @@ test('pengeluaran validation with real HTTP, Prisma and PostgreSQL', { timeout: 
   const database = 'fti_expense_test_' + randomUUID().replaceAll('-', '');
   const admin = new Client({ connectionString: url.toString() });
   const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fti-expense-test-'));
+  const storageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fti-expense-storage-'));
   const log = fs.openSync(path.join(logDir, 'server.log'), 'w', 0o600);
   let db, server, serverClosed, created = false;
   try {
@@ -50,7 +51,13 @@ test('pengeluaran validation with real HTTP, Prisma and PostgreSQL', { timeout: 
     const secret = randomUUID();
     server = spawn(process.execPath, [path.join(root, 'node_modules/next/dist/bin/next'), 'start', '--hostname', '127.0.0.1', '--port', String(port)], {
       cwd: root,
-      env: { ...process.env, DATABASE_URL: url.toString(), JWT_SECRET: secret },
+      env: {
+        ...process.env,
+        DATABASE_URL: url.toString(),
+        JWT_SECRET: secret,
+        STORAGE_DRIVER: 'local',
+        STORAGE_LOCAL_ROOT: storageDir,
+      },
       stdio: ['ignore', log, log],
     });
     serverClosed = once(server, 'close');
@@ -106,9 +113,13 @@ test('pengeluaran validation with real HTTP, Prisma and PostgreSQL', { timeout: 
         assert.deepEqual(await snapshot(), before);
       }
     });
-    let id, groupId, originalNota;
-    await t.test('valid create saves amount, PDF, purchase group, asset relation and log', async () => {
-      const response = await send('POST', '/api/pengeluaran', form({ nota: new File(['PDF fixture'], 'nota.pdf') }));
+    const pdfBytes = Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n', 'utf8');
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+    let id, groupId, firstAttachmentId, originalNota;
+    await t.test('valid create saves amount, PDF to storage, metadata, purchase group, asset relation and log', async () => {
+      const response = await send('POST', '/api/pengeluaran', form({
+        nota: new File([pdfBytes], 'nota.pdf', { type: 'application/pdf' }),
+      }));
       assert.equal(response.status, 201);
       const data = await response.json();
       id = data.id; groupId = data.kelompokPembelianId; originalNota = data.notaUrls[0];
@@ -116,10 +127,19 @@ test('pengeluaran validation with real HTTP, Prisma and PostgreSQL', { timeout: 
       assert.equal(data.kodePembelian, '022024-001');
       assert.equal(data.user.password, undefined);
       assert.equal(data.user.sessionVersion, undefined);
-      assert.match(originalNota, /^data:application\/pdf;base64,/);
+      assert.equal(data.lampiran.length, 1);
+      firstAttachmentId = data.lampiran[0].id;
+      assert.equal(originalNota, `/api/lampiran/${firstAttachmentId}`);
+      assert.ok(!JSON.stringify(data).includes('data:application/pdf'));
+      assert.ok(!JSON.stringify(data).includes('storageKey'));
+      // Verify DB has 0 Base64 in notaUrls and 1 row in lampiran_pengeluaran
+      assert.equal((await db.query('SELECT cardinality("notaUrls")::int AS n FROM pengeluaran WHERE id = $1', [id])).rows[0].n, 0);
+      assert.equal((await db.query('SELECT count(*)::int AS n FROM lampiran_pengeluaran WHERE "pengeluaranId" = $1', [id])).rows[0].n, 1);
       const detail = await send('GET', '/api/pengeluaran/' + id);
       assert.equal(detail.status, 200);
-      assert.equal((await detail.json()).barang[0].id, 'asset-1');
+      const detailJson = await detail.json();
+      assert.equal(detailJson.barang[0].id, 'asset-1');
+      assert.ok(!JSON.stringify(detailJson).includes('data:application/pdf'));
       assert.equal((await db.query('SELECT "kelompokPembelianId" FROM barang WHERE id = $1', ['asset-1'])).rows[0].kelompokPembelianId, groupId);
       assert.equal((await db.query("SELECT count(*)::int AS n FROM log_aktivitas WHERE entitas = 'PENGELUARAN' AND aksi = 'CREATE'")).rows[0].n, 1);
     });
@@ -132,24 +152,69 @@ test('pengeluaran validation with real HTTP, Prisma and PostgreSQL', { timeout: 
         assert.deepEqual(await snapshot(), before);
       }
     });
+    let secondAttachmentId;
     await t.test('valid edit appends attachment and preserves omitted asset selection; explicit [] clears it', async () => {
       let response = await send('PUT', '/api/pengeluaran/' + id, form({ nominal: '2000.75', barangIds: undefined,
-        keterangan: 'Keterangan edit', nota: new File(['PNG fixture'], 'nota.png') }));
+        keterangan: 'Keterangan edit', nota: new File([pngBytes], 'nota.png', { type: 'image/png' }) }));
       assert.equal(response.status, 200);
       let data = await response.json();
       assert.equal(data.nominal, 2000.75);
       assert.equal(data.deskripsi, 'Keterangan edit');
       assert.equal(data.kelompokPembelianId, groupId);
+      assert.equal(data.lampiran.length, 2);
       assert.equal(data.notaUrls.length, 2);
       assert.equal(data.notaUrls[0], originalNota);
+      secondAttachmentId = data.lampiran[1].id;
       let detail = await send('GET', '/api/pengeluaran/' + id);
       assert.equal((await detail.json()).barang.length, 1);
       response = await send('PUT', '/api/pengeluaran/' + id, form({ barangIds: '[]' }));
       assert.equal(response.status, 200);
       data = await response.json();
-      assert.equal(data.notaUrls.length, 2);
+      assert.equal(data.lampiran.length, 2);
       detail = await send('GET', '/api/pengeluaran/' + id);
       assert.equal((await detail.json()).barang.length, 0);
+    });
+    await t.test('authenticated streaming download, security headers, RBAC delete, legacy Base64 read, and export', async () => {
+      // Unauthenticated download rejected
+      assert.equal((await send('GET', `/api/lampiran/${firstAttachmentId}`, undefined, null)).status, 401);
+      // Authenticated UNIVERSITAS download succeeds with streaming headers and exact bytes
+      const dl = await send('GET', `/api/lampiran/${firstAttachmentId}`, undefined, 'univ');
+      assert.equal(dl.status, 200);
+      assert.equal(dl.headers.get('content-type'), 'application/pdf');
+      assert.equal(dl.headers.get('x-content-type-options'), 'nosniff');
+      assert.match(dl.headers.get('cache-control') ?? '', /no-store/);
+      assert.match(dl.headers.get('content-disposition') ?? '', /^inline;/);
+      assert.ok(Buffer.from(await dl.arrayBuffer()).equals(pdfBytes));
+
+      // TEKNISI & UNIVERSITAS cannot delete attachment
+      assert.equal((await send('DELETE', `/api/lampiran/${secondAttachmentId}`, undefined, 'tech')).status, 403);
+      assert.equal((await send('DELETE', `/api/lampiran/${secondAttachmentId}`, undefined, 'univ')).status, 403);
+
+      // ADMIN deletes attachment -> removes storage file & metadata, preserves parent pengeluaran, writes log
+      const del = await send('DELETE', `/api/lampiran/${secondAttachmentId}`, undefined, 'admin');
+      assert.equal(del.status, 200);
+      assert.equal((await send('GET', `/api/lampiran/${secondAttachmentId}`, undefined, 'admin')).status, 404);
+      assert.equal((await db.query('SELECT count(*)::int AS n FROM pengeluaran WHERE id = $1', [id])).rows[0].n, 1);
+      assert.equal((await db.query('SELECT count(*)::int AS n FROM lampiran_pengeluaran WHERE "pengeluaranId" = $1', [id])).rows[0].n, 1);
+
+      // Legacy Base64 compatibility: insert legacy Base64 directly into notaUrls and verify authenticated stream
+      const legacyDataUrl = `data:application/pdf;base64,${pdfBytes.toString('base64')}`;
+      await db.query('UPDATE pengeluaran SET "notaUrls" = ARRAY[$1]::text[] WHERE id = $2', [legacyDataUrl, id]);
+      const listWithLegacy = await (await send('GET', '/api/pengeluaran', undefined, 'univ')).json();
+      assert.ok(!JSON.stringify(listWithLegacy).includes('data:application/pdf'));
+      assert.equal(listWithLegacy.data[0].lampiran.length, 2);
+      assert.equal((await send('GET', `/api/pengeluaran/${id}/nota/0`, undefined, null)).status, 401);
+      const legacyRes = await send('GET', `/api/pengeluaran/${id}/nota/0`, undefined, 'univ');
+      assert.equal(legacyRes.status, 200);
+      assert.equal(legacyRes.headers.get('x-content-type-options'), 'nosniff');
+      assert.ok(Buffer.from(await legacyRes.arrayBuffer()).equals(pdfBytes));
+
+      // Export succeeds cleanly without Base64
+      const expRes = await send('GET', '/api/pengeluaran/export?format=csv', undefined, 'admin');
+      assert.equal(expRes.status, 200);
+      const csv = await expRes.text();
+      assert.ok(csv.includes('UJI-07'));
+      assert.ok(!csv.includes('data:application/pdf'));
     });
     await t.test('query validation and normal filter/search/pagination work through HTTP', async () => {
       for (const query of ['limit=0', 'limit=10junk', 'limit=501', 'jenis=SALAH']) {
@@ -178,6 +243,7 @@ test('pengeluaran validation with real HTTP, Prisma and PostgreSQL', { timeout: 
     if (server && server.exitCode === null) server.kill('SIGTERM');
     if (serverClosed) await serverClosed;
     fs.closeSync(log);
+    fs.rmSync(storageDir, { recursive: true, force: true });
     if (db) await db.end();
     if (created) await admin.query(`DROP DATABASE ${database} WITH (FORCE)`);
     await admin.end();

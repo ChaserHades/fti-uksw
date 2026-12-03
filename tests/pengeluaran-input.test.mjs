@@ -25,6 +25,18 @@ function load(file, prisma = noDatabase, role = 'ADMIN') {
         session: role ? { id: 'operator', role } : null,
         error: role ? null : Response.json({ error: 'Unauthorized' }, { status: 401 }),
       }) };
+      if (name === '@/lib/storage/index') {
+        const storage = {
+          driver: 'local',
+          putObject: async input => ({ driver: 'local', key: input.key, sizeBytes: input.body.length }),
+          getObjectStream: async () => { throw new Error('unused'); },
+          deleteObject: async () => {},
+        };
+        return {
+          ...read('lib/storage/index.ts'),
+          getAttachmentStorage: () => storage,
+        };
+      }
       return name.startsWith('@/') ? read(name.slice(2) + '.ts') : requireDependency(name);
     };
     vm.runInNewContext(code, { module: mod, exports: mod.exports, require: requireModule,
@@ -83,14 +95,25 @@ for (const method of ['POST', 'PUT']) {
   test(`${method}: valid input keeps amount, attachment and relation semantics`, async () => {
     for (const barangIds of [undefined, '[]', '["asset-1"]']) {
       const calls = [];
-      const save = async q => { calls.push(['save', q.data]); return { id: 'expense-1', ...q.data }; };
+      const save = async q => {
+        calls.push(['save', q.data]);
+        return {
+          id: q.data.id || 'expense-1',
+          ...q.data,
+          lampiran: (q.data.lampiran?.create ?? []).map(l => ({ ...l, createdAt: new Date('2024-02-29T00:00:00Z') })),
+        };
+      };
       const api = load(fileFor(method), {
-        pengeluaran: { create: save, update: save },
+        pengeluaran: {
+          findUnique: async () => ({ id: 'expense-1', notaUrls: [], lampiran: [] }),
+          create: save,
+          update: save,
+        },
         logAktivitas: { create: async q => { calls.push(['log', q.data]); } },
       });
       const response = await api[method](request(method, { barangIds,
         deskripsi: ' Deskripsi tambah ', keterangan: 'Keterangan edit',
-        nota: new File(['PDF test'], 'NOTA.PDF', { type: 'application/pdf' }),
+        nota: new File(['%PDF-1.4 test'], 'NOTA.PDF', { type: 'application/pdf' }),
       }), params);
       assert.equal(response.status, method === 'POST' ? 201 : 200);
       const result = await response.json();
@@ -100,16 +123,18 @@ for (const method of ['POST', 'PUT']) {
       assert.deepEqual(calls.map(c => c[0]), ['save', 'log']);
       assert.equal(calls[1][1].aksi, method === 'POST' ? 'CREATE' : 'UPDATE');
       assert.equal(result.deskripsi, method === 'POST' ? 'Deskripsi tambah' : 'Keterangan edit');
-      const notes = method === 'POST' ? result.notaUrls : result.notaUrls.push;
-      assert.match(notes[0], /^data:application\/pdf;base64,/);
-      if (method === 'PUT' && barangIds !== undefined) assert.equal(result.barang.set.length, JSON.parse(barangIds).length);
-      else if (barangIds === '["asset-1"]') assert.equal(result.barang.connect[0].id, 'asset-1');
-      else assert.equal(result.barang, undefined);
+      assert.equal(result.lampiran.length, 1);
+      assert.equal(result.lampiran[0].mimeType, 'application/pdf');
+      assert.match(result.lampiran[0].url, /^\/api\/lampiran\//);
+      assert.ok(!JSON.stringify(result).includes('data:application/pdf'));
+      if (method === 'PUT' && barangIds !== undefined) assert.equal(calls[0][1].barang.set.length, JSON.parse(barangIds).length);
+      else if (barangIds === '["asset-1"]') assert.equal(calls[0][1].barang.connect[0].id, 'asset-1');
+      else assert.equal(calls[0][1].barang, undefined);
     }
   });
   test(`${method}: positive decimal/scientific values and optional empty values still work`, async () => {
     for (const value of ['1', '1.25', '.5', '1e3', ' 1000 ']) {
-      const save = async q => ({ id: 'expense-1', ...q.data });
+      const save = async q => ({ id: q.data.id || 'expense-1', ...q.data, lampiran: [] });
       const api = load(fileFor(method), {
         pengeluaran: { create: save, update: save }, logAktivitas: { create: async () => ({}) },
       });
@@ -119,7 +144,8 @@ for (const method of ['POST', 'PUT']) {
       const result = await response.json();
       assert.equal(result.nominal, Number(value));
       assert.equal(result.pembelianKe, null);
-      assert.equal(method === 'POST' ? result.notaUrls.length : result.notaUrls, method === 'POST' ? 0 : undefined);
+      assert.equal(result.lampiran.length, 0);
+      assert.equal(result.notaUrls.length, 0);
     }
   });
 }

@@ -3,6 +3,11 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { checkApiAuth } from "@/lib/auth";
 import { publicUserSelect } from "@/lib/public-user";
+import {
+  canReadPengeluaran,
+  lampiranActiveInclude,
+  serializePengeluaranResponse,
+} from "@/lib/lampiran-service";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -11,46 +16,70 @@ type Params = { params: Promise<{ id: string }> };
  *
  * Mengambil Pengeluaran yang terhubung dengan aset ini via KelompokPembelian.
  * Fallback: ekstrak kodePembelian dari label (mendukung format lama dan baru).
+ * Seluruh lampiran dikembalikan sebagai metadata aman (tanpa Base64).
  */
 export async function GET(_: Request, { params }: Params) {
   const { id } = await params;
-  const { error: authError } = await checkApiAuth();
+  const { session, error: authError } = await checkApiAuth();
   if (authError) return authError;
+  if (!canReadPengeluaran(session.role)) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
 
   const barang = await prisma.barang.findUnique({
     where: { id },
-    include: { 
-      kategori: true, 
+    include: {
+      kategori: true,
       ruangan: true,
       kelompokPembelian: {
-        include: { pengeluaran: { include: { user: { select: publicUserSelect } } } }
-      }
+        include: {
+          pengeluaran: {
+            include: {
+              user: { select: publicUserSelect },
+              lampiran: lampiranActiveInclude,
+            },
+          },
+        },
+      },
     },
   });
   if (!barang) return NextResponse.json({ error: "Barang tidak ditemukan" }, { status: 404 });
 
-  let pengeluarans: any[] = [];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let rawPengeluarans: any[] = [];
 
-  // Prioritize KelompokPembelian relation
   if (barang.kelompokPembelian && barang.kelompokPembelian.pengeluaran.length > 0) {
-    pengeluarans = barang.kelompokPembelian.pengeluaran;
+    rawPengeluarans = barang.kelompokPembelian.pengeluaran;
   } else if (barang.label) {
-    // Fallback: ekstrak kodePembelian dari label
-    // Format lama: LAP-APP-072026-001 → 072026-001
-    // Format baru: LAP-APP-072026-001-002 → 072026-001
     const { extractPurchaseCodeFromAssetLabel } = await import("@/lib/purchase-code");
     const kodePembelian = extractPurchaseCodeFromAssetLabel(barang.label);
     if (kodePembelian) {
-      pengeluarans = await prisma.pengeluaran.findMany({
+      rawPengeluarans = await prisma.pengeluaran.findMany({
         where: { kodePembelian },
-        include: { user: { select: publicUserSelect } },
+        include: {
+          user: { select: publicUserSelect },
+          lampiran: lampiranActiveInclude,
+        },
       });
     }
   }
 
-  return NextResponse.json({ 
-    barang, 
+  const pengeluarans = rawPengeluarans.map((p) => serializePengeluaranResponse(p));
+  const safeBarang = barang.kelompokPembelian
+    ? {
+        ...barang,
+        kelompokPembelian: {
+          ...barang.kelompokPembelian,
+          pengeluaran: barang.kelompokPembelian.pengeluaran.map((p) =>
+            serializePengeluaranResponse(p),
+          ),
+        },
+      }
+    : barang;
+
+  return NextResponse.json({
+    barang: safeBarang,
     pengeluaran: pengeluarans.length > 0 ? pengeluarans[0] : null,
-    pengeluarans 
+    pengeluarans,
   });
 }

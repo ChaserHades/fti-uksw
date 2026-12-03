@@ -111,6 +111,17 @@ export interface DashboardStats {
   };
 }
 
+export interface LampiranPengeluaranItem {
+  id: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  createdAt: string;
+  url: string;
+  isLegacy?: boolean;
+  legacyIndex?: number;
+}
+
 export interface Pengeluaran {
   id: string;
   judul: string;
@@ -123,6 +134,7 @@ export interface Pengeluaran {
   jenisBukti?: string | null;
   nomorBukti?: string | null;
   notaUrls: string[];
+  lampiran?: LampiranPengeluaranItem[];
   kodePembelian?: string | null;
   pembelianKe?: number | null;
   userId: string;

@@ -177,63 +177,102 @@ export default function BarangDetailModal({ barang, onClose }: Props) {
                       </div>
 
                       {/* File attachments — horizontal scroll when > 1 */}
-                      {inv.notaUrls && inv.notaUrls.length > 0 && (
-                        <div style={{
-                          overflowX: inv.notaUrls.length > 1 ? "auto" : "visible",
-                          display: "flex", gap: 12, padding: 12,
-                          scrollbarWidth: "thin",
-                        }}>
-                          {inv.notaUrls.map((url, fIdx) => {
-                            let fileType: "image" | "pdf" | "other" = "other";
-                            if (url.startsWith("data:image/")) fileType = "image";
-                            else if (url.startsWith("data:application/pdf")) fileType = "pdf";
-                            else {
-                              const ext = url.split(".").pop()?.toLowerCase() ?? "";
-                              if (["jpg","jpeg","png","gif","webp"].includes(ext)) fileType = "image";
-                              else if (ext === "pdf") fileType = "pdf";
-                            }
-                            const minW = inv.notaUrls.length > 1 ? 280 : "100%";
-                            return (
-                              <div
-                                key={fIdx}
-                                style={{
-                                  minWidth: minW,
-                                  flex: inv.notaUrls.length > 1 ? "0 0 280px" : "1",
-                                  borderRadius: 8, overflow: "hidden",
-                                  border: "1px solid rgba(255,255,255,0.06)",
-                                }}
-                              >
-                                {fileType === "image" ? (
-                                  <img
-                                    src={url}
-                                    alt={`Bukti ${evIdx + 1}-${fIdx + 1}`}
-                                    style={{ width: "100%", maxHeight: 320, objectFit: "contain", display: "block", background: "rgba(255,255,255,0.03)" }}
-                                  />
-                                ) : fileType === "pdf" ? (
-                                  <>
-                                    <iframe
-                                      src={url}
-                                      title={`PDF ${evIdx + 1}-${fIdx + 1}`}
-                                      style={{ width: "100%", height: 320, border: "none" }}
-                                    />
-                                    <div style={{ textAlign: "center", padding: "8px 0" }}>
-                                      <a href={url} download={`nota-${evIdx + 1}-${fIdx + 1}.pdf`} className="btn btn-ghost btn-sm">
-                                        <i className="ti ti-download" /> Unduh PDF
+                      {(() => {
+                        const attachments =
+                          Array.isArray(inv.lampiran) && inv.lampiran.length > 0
+                            ? inv.lampiran
+                            : (inv.notaUrls ?? []).map((url, idx) => ({
+                                id: `legacy-${idx}`,
+                                originalName: `Bukti ${evIdx + 1}-${idx + 1}`,
+                                mimeType: "",
+                                sizeBytes: 0,
+                                createdAt: inv.createdAt,
+                                url,
+                              }));
+                        if (attachments.length === 0) return null;
+                        return (
+                          <div style={{
+                            overflowX: attachments.length > 1 ? "auto" : "visible",
+                            display: "flex", gap: 12, padding: 12,
+                            scrollbarWidth: "thin",
+                          }}>
+                            {attachments.map((att, fIdx) => {
+                              let fileType: "image" | "pdf" | "other" = "other";
+                              if (att.mimeType) {
+                                if (att.mimeType.startsWith("image/")) fileType = "image";
+                                else if (att.mimeType === "application/pdf") fileType = "pdf";
+                              } else if (att.url.startsWith("data:image/")) {
+                                fileType = "image";
+                              } else if (att.url.startsWith("data:application/pdf")) {
+                                fileType = "pdf";
+                              } else {
+                                const ext = att.url.split(".").pop()?.toLowerCase() ?? "";
+                                if (["jpg", "jpeg", "png", "gif", "webp"].includes(ext)) fileType = "image";
+                                else if (ext === "pdf") fileType = "pdf";
+                              }
+                              const downloadUrl = att.url.startsWith("/api/")
+                                ? `${att.url}?download=1`
+                                : att.url;
+                              const minW = attachments.length > 1 ? 280 : "100%";
+                              return (
+                                <div
+                                  key={att.id || fIdx}
+                                  style={{
+                                    minWidth: minW,
+                                    flex: attachments.length > 1 ? "0 0 280px" : "1",
+                                    borderRadius: 8, overflow: "hidden",
+                                    border: "1px solid rgba(255,255,255,0.06)",
+                                  }}
+                                >
+                                  <div style={{ padding: "6px 10px", fontSize: 11, color: "var(--text-secondary)", borderBottom: "1px solid rgba(255,255,255,0.05)", display: "flex", justifyContent: "space-between", gap: 8 }}>
+                                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{att.originalName}</span>
+                                    {att.sizeBytes > 0 && (
+                                      <span style={{ flexShrink: 0, color: "var(--text-muted)" }}>
+                                        {att.sizeBytes >= 1024 * 1024
+                                          ? `${(att.sizeBytes / (1024 * 1024)).toFixed(2)} MB`
+                                          : `${(att.sizeBytes / 1024).toFixed(1)} KB`}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {fileType === "image" ? (
+                                    <>
+                                      <img
+                                        src={att.url}
+                                        alt={att.originalName}
+                                        style={{ width: "100%", maxHeight: 320, objectFit: "contain", display: "block", background: "rgba(255,255,255,0.03)" }}
+                                      />
+                                      <div style={{ textAlign: "center", padding: "8px 0" }}>
+                                        <a href={downloadUrl} download={att.originalName} className="btn btn-ghost btn-sm">
+                                          <i className="ti ti-download" /> Unduh
+                                        </a>
+                                      </div>
+                                    </>
+                                  ) : fileType === "pdf" ? (
+                                    <>
+                                      <iframe
+                                        src={att.url}
+                                        title={att.originalName}
+                                        style={{ width: "100%", height: 320, border: "none" }}
+                                      />
+                                      <div style={{ textAlign: "center", padding: "8px 0" }}>
+                                        <a href={downloadUrl} download={att.originalName} className="btn btn-ghost btn-sm">
+                                          <i className="ti ti-download" /> Unduh PDF
+                                        </a>
+                                      </div>
+                                    </>
+                                  ) : (
+                                    <div style={{ textAlign: "center", padding: 24, border: "1px solid rgba(255,255,255,0.1)", borderRadius: 8 }}>
+                                      <a href={downloadUrl} download={att.originalName} className="btn btn-primary" target="_blank" rel="noopener">
+                                        <i className="ti ti-download" /> Unduh {att.originalName}
                                       </a>
                                     </div>
-                                  </>
-                                ) : (
-                                  <div style={{ textAlign: "center", padding: 24, border: "1px solid rgba(255,255,255,0.1)", borderRadius: 8 }}>
-                                    <a href={url} download className="btn btn-primary" target="_blank" rel="noopener">
-                                      <i className="ti ti-download" /> Unduh File {fIdx + 1}
-                                    </a>
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })}

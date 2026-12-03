@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { retryPendingAttachmentDeletions } from "@/lib/lampiran-service";
 
 export async function GET(req: Request) {
   try {
@@ -50,22 +51,41 @@ export async function GET(req: Request) {
           id: barang.id,
           status: "purged"
         });
-      } catch (err: any) {
+      } catch (err: unknown) {
         results.push({
           id: barang.id,
           status: "error",
-          error: err.message
+          error: err instanceof Error ? err.message : "Unknown error"
         });
       }
+    }
+
+    let attachmentCleanup = null;
+    try {
+      attachmentCleanup = await retryPendingAttachmentDeletions({
+        prismaClient: prisma,
+      });
+    } catch {
+      attachmentCleanup = {
+        scanned: 0,
+        deleted: 0,
+        failed: 0,
+        skipped: 0,
+        error: "ATTACHMENT_CLEANUP_FAILED",
+      };
     }
 
     return NextResponse.json({
       message: "Purge completed",
       totalProcessed: expiredBarang.length,
-      results
+      results,
+      attachmentCleanup,
     });
 
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+  } catch (error: unknown) {
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : "Internal server error" },
+      { status: 500 },
+    );
   }
 }
